@@ -17,8 +17,8 @@ structures and vectorized NumPy, and to measure how much each idea helps.
 | Stage | Goal | Status |
 |---|---|---|
 | 1 | Catalog to future positions: load OMM data, propagate with SGP4 | Done |
-| 2 | One satellite against the whole catalog | Next |
-| 3 | All against all, with filters and spatial structures | Planned |
+| 2 | One satellite against the whole catalog | Done |
+| 3 | All against all, with filters and spatial structures | Next |
 | 4 | Validation against CelesTrak SOCRATES, benchmarks | Planned |
 
 ## How it works (stage 1)
@@ -83,6 +83,60 @@ Vectorization gives a solid but limited gain: each SGP4 evaluation costs about
 gains have to come from computing fewer positions and comparing fewer pairs,
 which is the subject of stages 3 and 4.
 
+## How it works (stage 2): one target against the catalog
+
+`screener/one_vs_all.py` finds every object that passes within X km of a
+chosen target over the 7 days, with the time of closest approach (TCA), the
+miss distance and the relative speed. It is a funnel: each level is cheap and
+only passes on what the next, more expensive level needs to look at.
+
+| Level | What it does | ISS, X = 10 km, 7 days |
+|---|---|---|
+| 1 | Distance from the target to every object at every sample, with NumPy broadcasting (`r - r[target]`) | 170,681,411 distances |
+| 2 | Local minima of the sampled distance under a padded threshold | 138,073 minima |
+| 3 | Quadratic interpolation of the relative position around each minimum, vectorized | 52 candidates |
+| 4 | Exact refinement: SGP4 on the single pair, bisection on the range rate | **11 events** |
+
+The whole run takes about 75 s on my PC, almost all of it propagation.
+
+### Design notes
+
+- **The sampling problem.** Two LEO objects can cross at up to ~15 km/s, so
+  with one sample every 60 s the nearest sample can be hundreds of km away
+  from the true minimum. Near the encounter the relative motion is almost a
+  straight line, so the sampled distance is at most `d_min + v * step / 2`.
+  Level 2 therefore keeps minima under `X + v_max * step / 2`, with
+  `v_max = 22 km/s` (two objects head-on, each below escape velocity):
+  660 km at a 60 s step. A filter must be conservative: false positives are
+  removed later, missed events are lost for good. On real data the largest
+  gap measured between sampled and true minimum was 380 km.
+- **Interpolation.** A parabola through the three relative positions around
+  each minimum, minimized with a few Newton steps, estimates the miss
+  distance within 10 m (measured against the exact value). This drops
+  99.96% of the level 2 minima without calling SGP4 again.
+- **Refinement.** The minimum is where the range rate `r_rel . v_rel`
+  changes sign from negative to positive. Bisection on it, with SGP4
+  positions and velocities of the two objects, finds the TCA to well under a
+  millisecond.
+- **Chunk and window edges.** The last two columns of each chunk are carried
+  over to the next one, so a minimum on a chunk boundary is found exactly
+  once; the window is padded with infinite distances, so an approach still
+  in progress at the start or end is reported at the edge.
+- **Companions.** ISS modules and docked spacecraft (Soyuz, Progress,
+  Dragon) are separate catalog objects that stay within metres of the
+  target. Objects that never go beyond the threshold are listed apart as
+  companions instead of producing hundreds of meaningless "events".
+
+### Validation
+
+The same day screened with a 60 s step and with a 5 s step (12 times denser)
+gives the same 28 events under 30 km, with miss distances differing by less
+than a millimetre: the coarse step loses nothing. The tests
+(`tests/test_one_vs_all.py`) cover synthetic straight-line flybys with a
+known answer (including one exactly between two samples, which is missed
+without the padding), chunk and window edges, failed SGP4 points,
+companions, and the comparison against a fine step on real orbits.
+
 ## Installation
 
 Requires Python 3.10 or newer.
@@ -101,6 +155,7 @@ pip install -r requirements.txt
 python -m screener.download          # get data/active.json (only if older than 2 h)
 python -m screener.catalog           # load it and print a summary
 python -m benchmarks.bench_stage1    # run the stage 1 benchmark (~5 min)
+python -m screener.one_vs_all 25544 --km 10   # close approaches to the ISS
 python -m pytest                     # run the tests
 ```
 
