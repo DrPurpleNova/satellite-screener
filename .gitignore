@@ -4,3 +4,4 @@ data/
 *.npy
 .pytest_cache/
 notes/
+bench*.md
