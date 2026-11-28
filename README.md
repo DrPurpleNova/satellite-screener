@@ -19,7 +19,7 @@ structures and vectorized NumPy, and to measure how much each idea helps.
 | 1 | Catalog to future positions: load OMM data, propagate with SGP4 | Done |
 | 2 | One satellite against the whole catalog | Done |
 | 3 | All against all, with a spatial grid | Done |
-| 4 | Validation against CelesTrak SOCRATES, benchmarks | Next |
+| 4 | Validation against CelesTrak SOCRATES, benchmarks | Done |
 
 ## How it works (stage 1)
 
@@ -170,8 +170,8 @@ interpolation, refinement) is reused as it is.
 - **Choosing the step.** As in stage 2, the grid must catch approaches
   that happen between samples, so `L = X + 22 km/s * step / 2`. A shorter
   step means more steps but a much smaller search volume (it grows as
-  `L^3`). Measured on the real catalog, the grid costs 104 ms per step at
-  60 s (`L` = 670 km, 285,000 pairs within `L`) and 18 ms at 20 s
+  `L^3`). Measured on the real catalog (on a cloud test machine), the grid costs
+  104 ms per step at 60 s (`L` = 670 km, 285,000 pairs within `L`) and 18 ms at 20 s
   (`L` = 230 km, 29,000 pairs). 20 s gave the fastest total and is the
   default.
 - **An orbital filter that was not worth it.** The classic perigee/apogee
@@ -201,13 +201,142 @@ interpolation, refinement) is reused as it is.
 
 ### Results
 
-STAGE3_BENCHMARK
+`benchmarks/bench_stage3.py` times each level, the grid alone, and the naive
+approach (every pair at one step, extrapolated). The naive method gets the
+coarser 60 s step of stage 2, the most favourable comparison for it.
 
-About 2.45 million events under 10 km in a week may look like a lot, but
+Results on my PC (AMD Zen 4 CPU, Windows 11, Python 3.14.6, numpy 2.5.4,
+sgp4 2.27). 16,931 objects, 7 days at 20 s = 30,241 steps, X = 10 km,
+grid cell 230 km:
+
+| Measure | Result |
+|---|---|
+| Naive: all pairs at one step | 6.2 s |
+| Naive: extrapolated to 10,081 steps (60 s) | 17 h |
+| Grid alone, per step | 32.7 ms |
+| Propagation | 3.5 min |
+| Levels 1-3 (grid, minima, interpolation) | 21.0 min |
+| Level 4 (Newton refinement) | 3.5 min |
+| **Total** | **28.0 min** |
+| **Speedup over naive** | **37x** |
+| Peak memory | 463 MB |
+
+| Funnel level | Count |
+|---|---|
+| All (pair, step) combinations | 4,334,167,790,515 |
+| 1. Close samples found by the grid (< 230 km) | 882,866,872 |
+| 2. Local minima | 314,427,944 |
+| 3. Candidates after interpolation | 2,983,112 |
+| 4. **Events under 10 km** | **2,533,772** |
+| Companion pairs (always within 10 km) | 72 |
+
+The grid looks at one (pair, step) combination in about 5,000. Most of the
+time now goes into the per-step work of levels 1-3 in NumPy (sorting,
+searching and indexing ~17,000 points 30,000 times), which is the natural
+target for the next optimizations.
+
+About 2.5 million events under 10 km in a week may look like a lot, but
 almost all of them are Starlink satellites meeting each other in the same
 thin orbital shells. Miss distances of a few metres are purely geometric:
 the real uncertainty of the public orbital data is of the order of a
 kilometre, so these are screening results, not collision predictions.
+
+## Validation against CelesTrak SOCRATES (stage 4)
+
+[SOCRATES](https://celestrak.org/SOCRATES/) is CelesTrak's public
+conjunction service. It regularly screens the active satellites
+against the whole catalog with SGP4 (in AGI's STK/CAT) for the next 7 days
+and publishes every approach under 5 km. It solves the same problem with
+independent, professional software, so it is a natural external check of
+this whole pipeline. `screener/socrates.py` matches its events with ours
+one by one.
+
+### Making the comparison fair
+
+The two lists cannot simply be counted against each other, because the two
+screenings do not look for exactly the same thing:
+
+- **Same window.** `all_vs_all --start` runs on the SOCRATES window
+  (27 Nov 13:00 to 4 Dec 13:00 UTC), with the catalog downloaded at the
+  same time as the SOCRATES results.
+- **Same objects.** SOCRATES screens active satellites against 33,014
+  objects, debris and rocket bodies included; this project only has the
+  active ones. Events involving an object we do not have (50,856 of
+  176,363) are left out.
+- **Same element sets, where possible.** SOCRATES ran on the orbital data
+  of 27 November; ours is about a day newer, and most objects got new
+  element sets in between. The SOCRATES file gives, for each object, the
+  days from its element set epoch to the TCA, so we can tell when both
+  objects used exactly the same element sets as ours. On those events
+  (2,022) the inputs are identical and any difference comes from the
+  code. On the others, differences mostly measure how much the orbital
+  data changed in a day.
+- **Thresholds.** A SOCRATES event at 4.9 km may be 5.1 km for us, so it is
+  looked up in our 10 km list. Our events are checked only under 5 km.
+- **Matching.** Two events match if they involve the same pair and their
+  TCAs are at most 5 minutes apart (two passes of the same pair are at
+  least ~45 minutes apart), one to one, closest first. As in the grid,
+  each event becomes one integer (`pair * 2^31 + milliseconds`), so a sort
+  and two `np.searchsorted` calls find all candidates without a loop over
+  pairs.
+
+### What the comparison found
+
+- **Formation flying.** At first only half of the same-element events
+  were matched. The missing ones were all pairs flying in formation
+  (relative speed ~1 m/s, e.g. SUPERVIEW NEO-2 03/04): our code reports
+  them once as companions, SOCRATES lists every minimum of their distance,
+  once per orbit. Our distance at the SOCRATES TCA was identical to theirs,
+  so `all_vs_all` now saves the companion pairs and the comparison counts
+  those events apart (1,448).
+- **Intra-fleet pairs.** SOCRATES skips most pairs of fully operational
+  satellites of the same constellation (their operators have better data).
+  That rule is not public, so our events are split by group: "fleet" means
+  both objects are operational (`+` in the SATCAT) and the names share
+  the constellation prefix (STARLINK, ONEWEB, ...).
+
+### Results
+
+Same element sets (2,022 events): **every SOCRATES event is found**, and
+the numbers agree to the resolution of the SOCRATES file (it rounds
+distances to 1 m and speeds to 1 m/s).
+
+| Ours - SOCRATES, same element sets | Median | 95th percentile |
+|---|---|---|
+| TCA | 1 ms | 12 ms |
+| Miss distance | 0.3 m | 4.3 m |
+| Relative speed | 0.3 m/s | 0.5 m/s |
+
+Only a handful of events differ by more than 15 m, the largest being 132 m
+(TIGRISAT and PUNCH-WFI 2, 30 November). The likely cause is a small
+difference between the two SGP4 implementations (STK's and the reference
+code by Vallado used by the `sgp4` library) for those orbits; it was not
+investigated further.
+
+Different element sets (122,037 events): recall falls with the distance
+from the SOCRATES run, because two element sets of the same object one day
+apart give positions that drift further apart every day.
+
+| Day of the window | 1 | 2 | 3 | 4 | 5 | 6 | 7 |
+|---|---|---|---|---|---|---|---|
+| SOCRATES events found | 80% | 66% | 55% | 46% | 38% | 32% | 27% |
+| Median miss distance difference | 0.5 km | 0.8 km | 1.0 km | 1.3 km | 1.4 km | 1.4 km | 1.6 km |
+
+Our events under 5 km also found by SOCRATES:
+
+| Group | Found in SOCRATES |
+|---|---|
+| Different constellations | 32,978 / 83,209 (40%) |
+| Same constellation, not both operational | 444 / 3,186 (14%) |
+| Same constellation, both operational ("fleet") | 4,853 / 455,836 (1%) |
+
+The comparison confirms that the screening is correct: with the same input
+it gives the same answer as a professional tool, event by event. It also
+shows the real limit of this kind of screening. Public orbital data
+changes enough in one day that, a week ahead, most predicted encounters
+under 5 km move by kilometres or disappear. This is why SOCRATES is
+recomputed regularly, and why results like these are a screening, not a
+collision forecast.
 
 ## Installation
 
@@ -230,6 +359,8 @@ python -m benchmarks.bench_stage1    # run the stage 1 benchmark (~5 min)
 python -m screener.one_vs_all 25544 --km 10   # close approaches to the ISS
 python -m screener.all_vs_all --km 10          # every pair (~30 min), events in data/events_all.csv
 python -m benchmarks.bench_stage3    # run the stage 3 benchmark (~30 min)
+python -m screener.all_vs_all --km 10 --start 2026-11-27T13:00 --csv data/socrates/events_ours.csv
+python -m screener.socrates --start 2026-11-27T13:00   # compare with SOCRATES (files in data/socrates/)
 python -m pytest                     # run the tests
 ```
 
@@ -240,3 +371,8 @@ Dr. T.S. Kelso. CelesTrak asks clients not to download the same data more than
 once every 2 hours, since it only updates a few times a day. The downloader
 enforces this with a local cache; `--force` bypasses it and should be used
 sparingly. The catalog file is not committed to the repository.
+
+For stage 4, the SOCRATES results
+([sort-minRange.csv](https://celestrak.org/SOCRATES/sort-minRange.csv)),
+the SATCAT records of the active objects and a copy of the catalog were
+downloaded once, by hand, into `data/socrates/` (not committed either).
