@@ -416,3 +416,9 @@ downloaded once, by hand, into `data/socrates/` (not committed either).
 The web page in `docs/` contains only results computed by this project
 (close approach times, distances and positions), not the orbital elements
 themselves, and credits CelesTrak as the source.
+
+## How this was built
+
+Built with AI-assisted development (Claude Code). I defined the stages,
+reviewed each design decision and its explanation, ran the benchmarks and
+validation on my machine, and documented the results.
