@@ -1,5 +1,7 @@
 # Satellite Screener
 
+[![Tests](https://github.com/DrPurpleNova/satellite-screener/actions/workflows/tests.yml/badge.svg)](https://github.com/DrPurpleNova/satellite-screener/actions/workflows/tests.yml)
+
 Find close approaches between Earth satellites over the next 7 days, starting
 from the public [CelesTrak](https://celestrak.org) catalog of active objects
 (~17,000 of them).
