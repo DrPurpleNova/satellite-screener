@@ -3,6 +3,7 @@
 import json
 from datetime import datetime, timezone
 
+import numpy as np
 import pytest
 from sgp4.api import SatrecArray, jday
 
@@ -74,6 +75,26 @@ def test_arrays_stay_aligned_when_records_are_skipped(tmp_path):
     assert cat.names.tolist() == ["A", "C"]
     assert cat.norad_ids.tolist() == [1, 3]
     assert len(cat.epochs_jd) == 2
+
+
+@pytest.mark.parametrize("norad_id", [100_000, 101_520, 339_999, 340_000, 999_999])
+def test_six_digit_norad_ids_are_kept(tmp_path, norad_id):
+    # New objects have 6-digit ids; ids above 339999 do not fit sgp4's
+    # Alpha-5 field, but they must still be loaded with the real id.
+    cat = load_catalog(write_catalog(tmp_path, [make(NORAD_CAT_ID=norad_id)]))
+
+    assert cat.skipped == []
+    assert cat.norad_ids.tolist() == [norad_id]
+
+
+def test_large_id_propagates_like_small_id(tmp_path):
+    records = [make(NORAD_CAT_ID=900), make(NORAD_CAT_ID=999_999)]
+    cat = load_catalog(write_catalog(tmp_path, records))
+
+    jd = np.array([cat.epochs_jd[0]])
+    e, r, v = cat.sats.sgp4(np.floor(jd), jd - np.floor(jd))
+    assert (e == 0).all()
+    np.testing.assert_array_equal(r[0], r[1])
 
 
 def test_missing_field_is_skipped_with_key_error(tmp_path):

@@ -12,6 +12,12 @@ from sgp4 import omm
 
 DEFAULT_PATH = Path("data/active.json")
 
+# sgp4 stores the catalog number in the TLE "Alpha-5" format, which tops out
+# at 339999 ("Z9999"). Since July 2026 CelesTrak assigns 6-digit numbers, so
+# we keep the real id from the record and give sgp4 a placeholder above that
+# limit (satnum is only a label: it does not affect the propagation).
+SGP4_MAX_SATNUM = 339_999
+
 
 @dataclass
 class Catalog:
@@ -40,15 +46,18 @@ def load_catalog(path: str | Path = DEFAULT_PATH) -> Catalog:
         name = str(rec.get("OBJECT_NAME", "?")).strip()
         sat = Satrec()
         try:
+            norad_id = int(rec["NORAD_CAT_ID"])
+            if norad_id > SGP4_MAX_SATNUM:
+                rec = {**rec, "NORAD_CAT_ID": 0}
             omm.initialize(sat, rec)
-        except (KeyError, ValueError) as exc:
+        except (KeyError, ValueError, TypeError) as exc:
             skipped.append((name, f"{type(exc).__name__}: {exc}"))
             continue
         if sat.error != 0:
             skipped.append((name, f"sgp4 init error {sat.error}"))
             continue
         sats.append(sat)
-        ids.append(sat.satnum)
+        ids.append(norad_id)  # not sat.satnum: see SGP4_MAX_SATNUM
         names.append(name)
         epochs.append(sat.jdsatepoch + sat.jdsatepochF)
 
