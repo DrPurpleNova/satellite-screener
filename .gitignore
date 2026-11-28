@@ -1,6 +1,6 @@
 .venv/
 __pycache__/
-data/
+/data/
 *.npy
 .pytest_cache/
 notes/
