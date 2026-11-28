@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 from sgp4.api import SatrecArray, jday
 
-from screener.catalog import load_catalog, now_jd
+from screener.catalog import load_catalog, now_jd, parse_utc
 
 # A real OMM record from CelesTrak (CALSPHERE 1, epoch 2026-10-27).
 VALID = {
@@ -135,3 +135,19 @@ def test_now_jd_matches_current_utc_time():
     jd, fr = jday(t.year, t.month, t.day, t.hour, t.minute, t.second)
     one_minute = 1 / 1440
     assert now_jd() == pytest.approx(jd + fr, abs=one_minute)
+
+
+def test_parse_utc_without_offset_is_utc():
+    jd, fr = jday(2026, 11, 27, 13, 0, 0)
+    assert parse_utc("2026-11-27T13:00") == pytest.approx(jd + fr, abs=1e-9)
+
+
+def test_parse_utc_converts_other_offsets():
+    # 14:00 in Zurich (UTC+1) is 13:00 UTC.
+    assert parse_utc("2026-11-27T14:00+01:00") == pytest.approx(
+        parse_utc("2026-11-27T13:00Z"), abs=1e-9)
+
+
+def test_parse_utc_rejects_garbage():
+    with pytest.raises(ValueError):
+        parse_utc("yesterday")

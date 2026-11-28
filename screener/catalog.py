@@ -73,12 +73,23 @@ def load_catalog(path: str | Path = DEFAULT_PATH) -> Catalog:
     )
 
 
-def now_jd() -> float:
-    """Current UTC instant as a Julian date."""
-    t = datetime.now(timezone.utc)
+def datetime_to_jd(t: datetime) -> float:
+    """UTC datetime as a Julian date. A naive datetime is taken as UTC."""
+    if t.tzinfo is not None:
+        t = t.astimezone(timezone.utc)
     jd, fr = jday(t.year, t.month, t.day, t.hour, t.minute,
                   t.second + t.microsecond / 1e6)
     return jd + fr
+
+
+def parse_utc(text: str) -> float:
+    """ISO 8601 time such as "2026-11-27T13:00" (UTC if no offset) as a Julian date."""
+    return datetime_to_jd(datetime.fromisoformat(text))
+
+
+def now_jd() -> float:
+    """Current UTC instant as a Julian date."""
+    return datetime_to_jd(datetime.now(timezone.utc))
 
 
 def main() -> None:

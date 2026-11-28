@@ -6,14 +6,23 @@ The whole pipeline is tested with real SGP4 orbits against one_vs_all,
 which is the brute force we already trust.
 """
 
+import csv
 import json
+from datetime import datetime, timedelta
 
 import numpy as np
 import pytest
 from sgp4 import omm
 from sgp4.api import Satrec
 
-from screener.all_vs_all import Stats, close_pairs, find_pair_candidates, screen_all
+from screener.all_vs_all import (
+    Stats,
+    close_pairs,
+    companions_path,
+    find_pair_candidates,
+    main,
+    screen_all,
+)
 from screener.catalog import load_catalog
 from screener.one_vs_all import screen_target
 from screener.propagate import Chunk
@@ -303,3 +312,32 @@ def test_events_are_sorted_and_under_threshold(tmp_path):
     assert stats.events == len(events)
     assert all(e.miss_km <= 31.25 for e in events)
     assert [e.tca_jd for e in events] == sorted(e.tca_jd for e in events)
+
+
+def test_main_with_fixed_start(tmp_path, capsys):
+    # --start fixes the window (used to compare with SOCRATES): every event
+    # in the CSV must fall inside it, whatever the current time is.
+    catalog = write_catalog(tmp_path, [VALID, CROSSING])
+    out = tmp_path / "events.csv"
+    main(["--km", "50", "--start", "2026-11-27T13:00", "--days", "0.5",
+          "--catalog", str(catalog), "--csv", str(out)])
+
+    with open(out, encoding="utf-8") as f:
+        tcas = [datetime.fromisoformat(r["tca_utc"]) for r in csv.DictReader(f)]
+    start = datetime.fromisoformat("2026-11-27T13:00+00:00")
+    assert tcas
+    assert all(start <= t <= start + timedelta(days=0.5) for t in tcas)
+    assert "Window: 2026-11-27 13:00:00 UTC" in capsys.readouterr().out
+
+
+def test_main_saves_companions_next_to_the_events(tmp_path):
+    catalog = write_catalog(tmp_path, [VALID, TWIN, CROSSING])
+    out = tmp_path / "events.csv"
+    main(["--km", "50", "--start", "2026-11-27T13:00", "--days", "0.25",
+          "--catalog", str(catalog), "--csv", str(out)])
+
+    assert companions_path(out) == tmp_path / "events_companions.csv"
+    with open(companions_path(out), encoding="utf-8") as f:
+        rows = list(csv.DictReader(f))
+    assert rows == [{"norad_a": "900", "name_a": "CALSPHERE 1",
+                     "norad_b": "903", "name_b": "TWIN"}]

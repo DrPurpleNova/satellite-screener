@@ -15,6 +15,7 @@ spacecraft docked together) are reported apart as companions.
 
 Usage:
     python -m screener.all_vs_all --km 10
+    python -m screener.all_vs_all --km 10 --start 2026-11-27T13:00   # fixed window
 """
 
 import argparse
@@ -24,12 +25,12 @@ import sys
 import time
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import numpy as np
 
-from screener.catalog import DEFAULT_PATH, Catalog, load_catalog, now_jd
+from screener.catalog import DEFAULT_PATH, Catalog, load_catalog, now_jd, parse_utc
 from screener.one_vs_all import (
     INTERP_MARGIN_KM,
     MAX_REL_SPEED_KMS,
@@ -328,6 +329,23 @@ def write_csv(events: list[PairEvent], path: str | Path) -> None:
                         e.norad_b, e.name_b, f"{e.miss_km:.4f}", f"{e.rel_speed_kms:.4f}"])
 
 
+def companions_path(events_csv: str | Path) -> Path:
+    """Where the companion pairs go: next to the events, "_companions" added."""
+    path = Path(events_csv)
+    return path.with_name(path.stem + "_companions.csv")
+
+
+def write_companions(cat: Catalog, companions: np.ndarray, path: str | Path) -> None:
+    """Save the companion pairs (index pairs into cat) as NORAD ids and names."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        w.writerow(["norad_a", "name_a", "norad_b", "name_b"])
+        for i, j in companions.tolist():
+            w.writerow([int(cat.norad_ids[i]), cat.names[i], int(cat.norad_ids[j]), cat.names[j]])
+
+
 def with_progress(chunks: Iterable[Chunk], total_steps: int) -> Iterator[Chunk]:
     """Pass the chunks through, printing how far we are on stderr."""
     t0 = time.perf_counter()
@@ -344,6 +362,8 @@ def with_progress(chunks: Iterable[Chunk], total_steps: int) -> Iterator[Chunk]:
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--km", type=float, default=10.0, help="distance threshold (default 10)")
+    p.add_argument("--start", type=parse_utc, default=None,
+                   help="window start, ISO UTC like 2026-11-27T13:00 (default: now)")
     p.add_argument("--days", type=float, default=7.0)
     p.add_argument("--step", type=float, default=DEFAULT_STEP_S,
                    help=f"time step in seconds (default {DEFAULT_STEP_S:g})")
@@ -354,10 +374,12 @@ def main(argv: list[str] | None = None) -> int:
     args = p.parse_args(argv)
 
     cat = load_catalog(args.catalog)
-    start_jd = now_jd()
+    start_jd = args.start if args.start is not None else now_jd()
     n = len(cat)
     print(f"{n:,} objects, {n * (n - 1) // 2:,} pairs")
-    print(f"Window: {jd_to_datetime(start_jd):%Y-%m-%d %H:%M} UTC + {args.days:g} days, "
+    # Rounded to the second: a float Julian date is off by a few microseconds.
+    start_dt = (jd_to_datetime(start_jd) + timedelta(milliseconds=500)).replace(microsecond=0)
+    print(f"Window: {start_dt:%Y-%m-%d %H:%M:%S} UTC + {args.days:g} days, "
           f"step {args.step:g} s, threshold {args.km:g} km")
 
     stats = Stats()
@@ -378,7 +400,8 @@ def main(argv: list[str] | None = None) -> int:
           f"{len(companions):,} companion pairs (always within {args.km:g} km)")
 
     write_csv(events, args.csv)
-    print(f"All events saved to {args.csv}\n")
+    write_companions(cat, companions, companions_path(args.csv))
+    print(f"All events saved to {args.csv}, companions to {companions_path(args.csv)}\n")
 
     closest = sorted(events, key=lambda e: e.miss_km)[:args.top]
     if closest:
