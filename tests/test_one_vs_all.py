@@ -1,8 +1,8 @@
 """Tests for screener.one_vs_all.
 
 Levels 1-3 are tested on synthetic straight-line trajectories, where the
-true closest approach is known exactly. Level 4 and the whole pipeline are
-tested with real SGP4 orbits, against a much finer time step.
+true closest approach is known exactly. Level 4 (Newton) and the whole
+pipeline are tested with real SGP4 orbits, against a much finer time step.
 """
 
 import json
@@ -260,6 +260,70 @@ def test_refine_returns_the_edge_outside_the_minimum():
 
     assert refine(a, b, jd0, *after)[0] == after[0]
     assert refine(a, b, jd0, *before)[0] == before[1]
+
+
+def bisection(a, b, jd0, lo, hi, steps=60):
+    """Reference for refine: plain bisection on r . v (the stage 2 method)."""
+    def g(fr):
+        _, r1, v1 = b.sgp4(jd0, fr)
+        _, r2, v2 = a.sgp4(jd0, fr)
+        return np.dot(np.subtract(r1, r2), np.subtract(v1, v2))
+    for _ in range(steps):
+        mid = (lo + hi) / 2
+        if g(mid) < 0:
+            lo = mid
+        else:
+            hi = mid
+    return (lo + hi) / 2
+
+
+class CountingSatrec:
+    """Wraps a Satrec and counts its sgp4 calls."""
+
+    def __init__(self, sat):
+        self.sat, self.calls = sat, 0
+
+    def sgp4(self, jd, fr):
+        self.calls += 1
+        return self.sat.sgp4(jd, fr)
+
+
+@pytest.mark.parametrize("offset_s", [-50.0, -20.0, -3.0, 0.0, 7.0, 31.0, 55.0])
+def test_newton_matches_bisection_and_is_fast(offset_s):
+    # Brackets of 2 minutes placed anywhere around the true minimum (as the
+    # samples k-1 and k+1 would be): Newton must land on the same TCA as a
+    # 60-step bisection, with far fewer SGP4 calls.
+    a, b, jd0, fr_min, _ = dense_minimum()
+    minute = 60 / 86400
+    centre = fr_min + offset_s / 86400
+    lo, hi = centre - minute, centre + minute
+    ca, cb = CountingSatrec(a), CountingSatrec(b)
+
+    fr_tca, _, _ = refine(ca, cb, jd0, lo, hi)
+
+    assert abs(fr_tca - bisection(a, b, jd0, lo, hi)) * 86400 < 1e-5
+    assert ca.calls == cb.calls <= 9     # bisection to 1 us needs ~30
+
+
+def test_newton_on_a_slow_pair():
+    # Almost the same orbit, a fraction of a degree behind: relative speed
+    # of a few m/s, where v . v is tiny and Newton is the least comfortable.
+    slow = {**VALID, "NORAD_CAT_ID": 905, "MEAN_ANOMALY": VALID["MEAN_ANOMALY"] + 0.02,
+            "RA_OF_ASC_NODE": VALID["RA_OF_ASC_NODE"] + 0.01}
+    a, b = satrec(VALID), satrec(slow)
+    jd0 = np.floor(a.jdsatepoch + a.jdsatepochF)
+    fr = a.jdsatepoch + a.jdsatepochF - jd0 + np.arange(0, 7200, 1.0) / 86400
+    _, ra, _ = a.sgp4_array(np.full_like(fr, jd0), fr)
+    _, rb, _ = b.sgp4_array(np.full_like(fr, jd0), fr)
+    d = np.linalg.norm(rb - ra, axis=1)
+    k = int(np.argmin(d[1:-1])) + 1     # an inner minimum
+    lo, hi = fr[max(k - 60, 0)], fr[min(k + 60, len(fr) - 1)]
+
+    fr_tca, miss, speed = refine(a, b, jd0, lo, hi)
+
+    assert speed < 0.1
+    assert miss <= d[k] + 1e-9
+    assert abs(fr_tca - bisection(a, b, jd0, lo, hi)) * 86400 < 1e-3
 
 
 def write_catalog(tmp_path, records):

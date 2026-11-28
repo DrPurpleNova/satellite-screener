@@ -9,7 +9,7 @@ level let through:
 3. Quadratic interpolation of the relative position around each minimum,
    vectorized over all candidates, to estimate the true miss distance.
 4. Exact refinement of the few survivors: SGP4 on the single pair and
-   bisection on the range rate, giving TCA, miss distance and relative speed.
+   Newton's method on the range rate, giving TCA, miss distance and relative speed.
 
 Objects that never get farther than the threshold (modules and spacecraft
 docked to the target share its orbit) are reported apart as companions:
@@ -37,8 +37,12 @@ MAX_REL_SPEED_KMS = 22.0
 # Measured interpolation error is ~10 m: 1 km is a very safe margin.
 INTERP_MARGIN_KM = 1.0
 NEWTON_STEPS = 4
-# 120 s / 2**30 is about 0.1 microseconds: far below anything we care about.
-BISECTION_STEPS = 30
+# Level 4 stops when the TCA moves by less than a microsecond (at 15 km/s
+# that is 1.5 cm). Newton needs 3-5 steps; the limit only guards against
+# the rare case where it keeps falling back to bisection.
+TOLERANCE_S = 1e-6
+MAX_ITERATIONS = 60
+SECONDS_PER_DAY = 86400.0
 
 J2000_JD = 2451545.0
 J2000 = datetime(2000, 1, 1, 12, tzinfo=timezone.utc)
@@ -205,6 +209,11 @@ def refine(
 
     Times are day fractions added to jd0, as in propagate.time_grid.
     Returns (fr_tca, miss_km, rel_speed_kms), or None if SGP4 fails.
+
+    The minimum is where the range rate g(t) = r . v crosses zero. Newton's
+    method finds it in a few steps; the bracket [lo, hi] (g < 0 on the left,
+    g > 0 on the right) is kept as a safety net: a Newton step that would
+    leave it is replaced by a bisection step.
     """
 
     def state(fr: float) -> tuple[np.ndarray, np.ndarray] | None:
@@ -228,16 +237,28 @@ def refine(
     if np.dot(*s_hi) <= 0:  # still approaching: minimum at the right end
         return done(hi, s_hi)
 
-    for _ in range(BISECTION_STEPS):
-        mid = (lo + hi) / 2
-        s_mid = state(mid)
-        if s_mid is None:
-            return None
-        if np.dot(*s_mid) < 0:
-            lo = mid
-        else:
-            hi = mid
     fr = (lo + hi) / 2
+    for _ in range(MAX_ITERATIONS):
+        s = state(fr)
+        if s is None:
+            return None
+        r, v = s
+        g = np.dot(r, v)
+        # Shrink the bracket: the zero is on the side where g changes sign.
+        if g < 0:
+            lo = fr
+        else:
+            hi = fr
+        # Newton: g'(t) = v . v + r . a, and the relative acceleration a is
+        # tiny for two nearby objects, so g' ~ v . v (in km^2/s^2).
+        step_s = -g / np.dot(v, v)
+        new_fr = fr + step_s / SECONDS_PER_DAY
+        if not lo < new_fr < hi:
+            new_fr = (lo + hi) / 2  # Newton jumped out: bisect instead
+        if abs(new_fr - fr) * SECONDS_PER_DAY < TOLERANCE_S:
+            fr = new_fr
+            break
+        fr = new_fr
     s = state(fr)
     return None if s is None else done(fr, s)
 
