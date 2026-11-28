@@ -1,5 +1,7 @@
 """Tests for screener.propagate."""
 
+import tracemalloc
+
 import numpy as np
 import pytest
 from sgp4 import omm
@@ -92,3 +94,23 @@ def test_failed_points_are_nan():
 def test_rejects_invalid_chunk_size():
     with pytest.raises(ValueError):
         next(propagate_chunks(SatrecArray([satrec(VALID)]), EPOCH_JD, chunk_steps=0))
+
+
+def test_only_one_chunk_alive_at_a_time():
+    # Regression test: the generator used to keep the previous chunk's arrays
+    # alive while computing the next one, doubling the peak memory.
+    n, steps = 2000, 100
+    sats = SatrecArray([satrec(VALID)] * n)
+    chunk_bytes = n * steps * 3 * 8 * 2  # positions + velocities, float64
+
+    tracemalloc.start()
+    try:
+        tracemalloc.reset_peak()
+        base, _ = tracemalloc.get_traced_memory()
+        for chunk in propagate_chunks(sats, EPOCH_JD, days=0.5, chunk_steps=steps):
+            del chunk
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    assert peak - base < 1.5 * chunk_bytes

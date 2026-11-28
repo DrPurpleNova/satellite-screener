@@ -42,7 +42,8 @@ def propagate_chunks(
     """Yield positions for all satellites, `chunk_steps` time steps at a time.
 
     Memory per chunk is about n * chunk_steps * 3 * 8 bytes for r, plus the
-    same again for the velocities SGP4 computes and we discard.
+    same again for the velocities SGP4 computes and we discard. Only one
+    chunk is alive at a time, as long as the caller drops its reference too.
     """
     if chunk_steps < 1:
         raise ValueError("chunk_steps must be >= 1")
@@ -54,3 +55,7 @@ def propagate_chunks(
         errors, r, _v = sats.sgp4(jd_chunk, fr_chunk)
         r[errors != 0] = np.nan  # failed points must never look like real positions
         yield Chunk(start_index=i, jd=jd_chunk + fr_chunk, r=r, errors=errors)
+        # Drop our references before computing the next chunk: otherwise the
+        # old arrays stay alive in this generator's frame until they are
+        # reassigned, i.e. after sgp4 has built the new ones (2 chunks in RAM).
+        del r, _v, errors
