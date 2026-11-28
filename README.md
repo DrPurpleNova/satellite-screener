@@ -11,6 +11,8 @@ about 143 million pairs times 10,000 steps. The goal of this project is to get
 the same answer without doing that, using orbital filters, spatial data
 structures and vectorized NumPy, and to measure how much each idea helps.
 
+**[Explore one week of close approaches in your browser →](https://drpurplenova.github.io/satellite-screener/)**
+
 > Personal learning project, built step by step during my first year of a
 > bachelor's degree in Artificial Intelligence.
 
@@ -22,6 +24,7 @@ structures and vectorized NumPy, and to measure how much each idea helps.
 | 2 | One satellite against the whole catalog | Done |
 | 3 | All against all, with a spatial grid | Done |
 | 4 | Validation against CelesTrak SOCRATES, benchmarks | Done |
+| 5 | Interactive web page to explore the results | Done |
 
 ## How it works (stage 1)
 
@@ -340,6 +343,36 @@ under 5 km move by kilometres or disappear. This is why SOCRATES is
 recomputed regularly, and why results like these are a screening, not a
 collision forecast.
 
+## Explore the results (web page)
+
+The [web page](https://drpurplenova.github.io/satellite-screener/) shows one week of close approaches under 1 km.
+Search for a satellite by name or NORAD id, filter the events on a timeline,
+and open one to see both orbits around the Earth and how the distance drops
+in the two minutes around the closest approach.
+
+The page only draws: every position comes from this project's own SGP4 code.
+`screener/explore.py` turns the screening results into two JSON files in
+`docs/data/`, and GitHub Pages serves the `docs/` folder as it is, with no
+build step:
+
+- `events.json`: every event under 1 km, one compact row each (time, the two
+  NORAD ids, distance, relative speed), with each name stored only once;
+- `tracks.json`: for the 1,000 closest events, one orbit of each object
+  centred on the closest approach and the distance every 2 s over +- 60 s.
+
+Before exporting, `explore.py` recomputes the distance of every event and
+refuses to continue if it does not match the CSV: this catches a catalog
+downloaded after the screening run. Most events under 1 km are between
+satellites of the same constellation (e.g. two Starlinks, kept apart by their
+operator); the page hides those by default.
+
+To look at it locally (opening `index.html` directly does not work, because
+browsers block `fetch` on local files):
+
+```bash
+python -m http.server -d docs 8000   # then open http://localhost:8000
+```
+
 ## Installation
 
 Requires Python 3.10 or newer.
@@ -363,6 +396,7 @@ python -m screener.all_vs_all --km 10          # every pair (~30 min), events in
 python -m benchmarks.bench_stage3    # run the stage 3 benchmark (~30 min)
 python -m screener.all_vs_all --km 10 --start 2026-11-27T13:00 --csv data/socrates/events_ours.csv
 python -m screener.socrates --start 2026-11-27T13:00   # compare with SOCRATES (files in data/socrates/)
+python -m screener.explore --km 1    # export the events for the web page (docs/data/)
 python -m pytest                     # run the tests
 ```
 
@@ -378,3 +412,7 @@ For stage 4, the SOCRATES results
 ([sort-minRange.csv](https://celestrak.org/SOCRATES/sort-minRange.csv)),
 the SATCAT records of the active objects and a copy of the catalog were
 downloaded once, by hand, into `data/socrates/` (not committed either).
+
+The web page in `docs/` contains only results computed by this project
+(close approach times, distances and positions), not the orbital elements
+themselves, and credits CelesTrak as the source.
