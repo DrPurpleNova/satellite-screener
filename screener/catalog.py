@@ -23,7 +23,8 @@ SGP4_MAX_SATNUM = 339_999
 class Catalog:
     """Valid satellites; all arrays are aligned (index i = same object)."""
 
-    sats: SatrecArray
+    sats: SatrecArray       # all satellites at once (vectorized propagation)
+    satrecs: list[Satrec]   # the same satellites one by one (single-object work)
     norad_ids: np.ndarray   # int64, shape (n,)
     names: np.ndarray       # str, shape (n,)
     epochs_jd: np.ndarray   # float64, shape (n,), element epoch as Julian date
@@ -63,6 +64,7 @@ def load_catalog(path: str | Path = DEFAULT_PATH) -> Catalog:
 
     return Catalog(
         sats=SatrecArray(sats),
+        satrecs=sats,
         norad_ids=np.array(ids, dtype=np.int64),
         names=np.array(names, dtype=str),
         epochs_jd=np.array(epochs, dtype=np.float64),
