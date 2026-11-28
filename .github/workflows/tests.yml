@@ -1,0 +1,52 @@
+# Run the test suite on every push and pull request.
+name: Tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:  # allows a manual run from the Actions tab
+
+# The workflow only needs to read the code.
+permissions:
+  contents: read
+
+# If a new commit arrives on the same branch, cancel the older run.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pytest:
+    name: Python ${{ matrix.python-version }} on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false  # let every combination finish, even if one fails
+      matrix:
+        os: [ubuntu-latest]
+        python-version: ["3.12", "3.13", "3.14"]
+        include:
+          # The project is developed on Windows: test there too.
+          - os: windows-latest
+            python-version: "3.14"
+
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v5
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+
+      - name: Check that the fast sgp4 extension is used
+        run: python -c "from sgp4.api import accelerated; assert accelerated, 'sgp4 C++ extension missing'"
+
+      - name: Run tests
+        run: python -m pytest -v
